@@ -1,16 +1,15 @@
-
 package com.example.tinderautoswipe
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
-import android.graphics.Color
 import android.view.Gravity
-import android.view.ViewGroup
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 
@@ -20,237 +19,199 @@ class MainActivity : Activity() {
         getSharedPreferences("settings", MODE_PRIVATE)
     }
 
-    private lateinit var status: TextView
-    private lateinit var zoneStatus: TextView
-    private lateinit var stats: TextView
+    private lateinit var statusText: TextView
+    private lateinit var rightCountText: TextView
+    private lateinit var leftCountText: TextView
+    private lateinit var zoneText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val content = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 24, 24, 24)
+            setBackgroundColor(Color.WHITE)
         }
-
-        val scroll = ScrollView(this)
 
         val title = TextView(this).apply {
             text = "AUTO SWIPE"
-            textSize = 27f
+            textSize = 26f
             setTextColor(Color.BLACK)
             gravity = Gravity.CENTER
-            setPadding(0, 12, 0, 20)
         }
+        root.addView(title, matchWidth())
 
-        status = TextView(this).apply {
-            textSize = 16f
-            setTextColor(Color.DKGRAY)
-            gravity = Gravity.CENTER
-            setPadding(12, 12, 12, 12)
-        }
+        statusText = makeText("Статус: остановлено", 18f)
+        root.addView(statusText, marginParams())
 
-        zoneStatus = TextView(this).apply {
-            textSize = 15f
-            setTextColor(Color.DKGRAY)
-            setPadding(8, 12, 8, 12)
-        }
+        root.addView(makeButton("ВКЛЮЧИТЬ СЛУЖБУ ДОСТУПНОСТИ") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }, marginParams())
 
-        stats = TextView(this).apply {
-            textSize = 17f
-            setTextColor(Color.BLACK)
-            setPadding(12, 12, 12, 12)
-        }
-
-        content.addView(title)
-        content.addView(status)
-
-        content.addView(makeButton("ЗАПУСТИТЬ") {
-            prefs.edit().putBoolean("enabled", true).apply()
-            updateStatus()
-        })
-
-        content.addView(makeButton("ПАУЗА / ОСТАНОВИТЬ") {
-            prefs.edit().putBoolean("enabled", false).apply()
-            updateStatus()
-        })
-
-        content.addView(makeButton("ВЫБРАТЬ ЗОНУ ПОИСКА") {
+        root.addView(makeButton("ВЫБРАТЬ ЗОНУ ПОИСКА") {
             prefs.edit()
                 .putBoolean("selectionRequested", true)
+                .putBoolean("enabled", false)
                 .apply()
 
-            zoneStatus.text =
-                "Переключись на нужный экран. Нарисуй прямоугольник пальцем."
-        })
+            zoneText.text = "Зона: ожидает выбора"
+            statusText.text = "Открой экран приложения и выдели зону пальцем"
+        }, marginParams())
 
-        content.addView(makeButton("СБРОСИТЬ ВЫБРАННУЮ ЗОНУ") {
+        root.addView(makeButton("СБРОСИТЬ ВЫБРАННУЮ ЗОНУ") {
             prefs.edit()
-                .remove("zoneLeft")
-                .remove("zoneTop")
-                .remove("zoneRight")
-                .remove("zoneBottom")
                 .putBoolean("zoneSelected", false)
+                .putBoolean("selectionRequested", false)
                 .apply()
 
-            updateZoneStatus()
-        })
+            zoneText.text = "Зона: стандартная"
+        }, marginParams())
 
-        content.addView(makeButton("СЛУЖБА СПЕЦИАЛЬНЫХ ВОЗМОЖНОСТЕЙ") {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        })
+        zoneText = makeText(
+            if (prefs.getBoolean("zoneSelected", false))
+                "Зона: выбрана"
+            else
+                "Зона: стандартная",
+            16f
+        )
+        root.addView(zoneText, marginParams())
 
-        content.addView(sectionTitle("НАСТРОЙКИ АНАЛИЗА"))
+        root.addView(makeButton("СТАРТ") {
+            prefs.edit().putBoolean("enabled", true).apply()
+            updateStatus()
+        }, marginParams())
 
-        content.addView(addSlider(
-            "Чувствительность белого цвета",
-            "sensitivity", 0, 100, 50, "%"
-        ))
+        root.addView(makeButton("ПАУЗА") {
+            prefs.edit().putBoolean("enabled", false).apply()
+            updateStatus()
+        }, marginParams())
 
-        content.addView(addSlider(
-            "Размер области поиска",
-            "searchArea", 0, 100, 50, "%"
-        ))
+        root.addView(makeText("НАСТРОЙКИ", 20f), marginParams())
 
-        content.addView(addSlider(
-            "Допуск смещения области",
-            "shiftTolerance", 0, 100, 50, "%"
-        ))
+        addSlider(root, "Чувствительность белого", "sensitivity", 0, 100, 50)
+        addSlider(root, "Длительность свайпа (мс)", "swipeDuration", 100, 1000, 350)
+        addSlider(root, "Пауза между проверками (мс)", "intervalMs", 1000, 5000, 1000)
 
-        content.addView(addSlider(
-            "Длительность свайпа",
-            "swipeDuration", 100, 1000, 350, " мс"
-        ))
+        root.addView(makeText("СТАТИСТИКА", 20f), marginParams())
 
-        content.addView(addSlider(
-            "Задержка между свайпами",
-            "intervalMs", 1000, 5000, 1000, " мс"
-        ))
+        rightCountText = makeText("", 17f)
+        leftCountText = makeText("", 17f)
+        root.addView(rightCountText, marginParams())
+        root.addView(leftCountText, marginParams())
 
-        content.addView(sectionTitle("ВЫБРАННАЯ ЗОНА"))
-        content.addView(zoneStatus)
-
-        content.addView(sectionTitle("СТАТИСТИКА"))
-        content.addView(stats)
-
-        content.addView(makeButton("СБРОСИТЬ СТАТИСТИКУ") {
+        root.addView(makeButton("СБРОСИТЬ СТАТИСТИКУ") {
             prefs.edit()
                 .putInt("swipeRightCount", 0)
                 .putInt("swipeLeftCount", 0)
                 .apply()
             updateStats()
-        })
+        }, marginParams())
 
-        scroll.addView(content)
+        val scroll = android.widget.ScrollView(this)
+        scroll.addView(root)
         setContentView(scroll)
 
         updateStatus()
-        updateZoneStatus()
         updateStats()
-    }
-
-    private fun sectionTitle(text: String): TextView {
-        return TextView(this).apply {
-            this.text = text
-            textSize = 19f
-            setTextColor(Color.BLACK)
-            setPadding(4, 24, 4, 10)
-        }
-    }
-
-    private fun makeButton(
-        text: String,
-        action: () -> Unit
-    ): Button {
-        return Button(this).apply {
-            this.text = text
-            setOnClickListener { action() }
-        }
-    }
-
-    private fun addSlider(
-        title: String,
-        key: String,
-        min: Int,
-        max: Int,
-        default: Int,
-        suffix: String
-    ): LinearLayout {
-
-        val block = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(8, 10, 8, 10)
-        }
-
-        val value = TextView(this).apply {
-            textSize = 15f
-            setTextColor(Color.DKGRAY)
-        }
-
-        val slider = SeekBar(this).apply {
-            this.max = max - min
-            progress = (prefs.getInt(key, default) - min)
-                .coerceIn(0, max - min)
-        }
-
-        fun refresh(progress: Int) {
-            val current = progress + min
-            value.text = "$title: $current$suffix"
-            prefs.edit().putInt(key, current).apply()
-        }
-
-        slider.setOnSeekBarChangeListener(
-            object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(
-                    seekBar: SeekBar?,
-                    progress: Int,
-                    fromUser: Boolean
-                ) {
-                    refresh(progress)
-                }
-
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            }
-        )
-
-        refresh(slider.progress)
-        block.addView(value)
-        block.addView(slider)
-
-        return block
-    }
-
-    private fun updateStatus() {
-        status.text = if (prefs.getBoolean("enabled", false)) {
-            "Автоматизация включена"
-        } else {
-            "Автоматизация остановлена"
-        }
-    }
-
-    private fun updateZoneStatus() {
-        zoneStatus.text = if (prefs.getBoolean("zoneSelected", false)) {
-            "Зона поиска сохранена"
-        } else {
-            "Зона ещё не выбрана. Нажми «Выбрать зону поиска»."
-        }
-    }
-
-    private fun updateStats() {
-        val right = prefs.getInt("swipeRightCount", 0)
-        val left = prefs.getInt("swipeLeftCount", 0)
-
-        stats.text = """
-            Свайпы вправо: $right
-            Свайпы влево: $left
-            Всего: ${right + left}
-        """.trimIndent()
     }
 
     override fun onResume() {
         super.onResume()
-        if (::status.isInitialized) updateStatus()
-        if (::zoneStatus.isInitialized) updateZoneStatus()
-        if (::stats.isInitialized) updateStats()
+        if (::statusText.isInitialized) {
+            updateStatus()
+            updateStats()
+            updateZoneStatus()
+        }
     }
+
+    private fun addSlider(
+        parent: LinearLayout,
+        label: String,
+        key: String,
+        min: Int,
+        max: Int,
+        default: Int
+    ) {
+        val current = prefs.getInt(key, default).coerceIn(min, max)
+
+        val valueText = makeText("$label: $current", 15f)
+        parent.addView(valueText, marginParams())
+
+        val seek = SeekBar(this).apply {
+            this.max = max - min
+            progress = current - min
+        }
+
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(
+                seekBar: SeekBar?,
+                progress: Int,
+                fromUser: Boolean
+            ) {
+                val value = progress + min
+                valueText.text = "$label: $value"
+                prefs.edit().putInt(key, value).apply()
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
+        parent.addView(seek, marginParams())
+    }
+
+    private fun updateStatus() {
+        val enabled = prefs.getBoolean("enabled", false)
+        statusText.text =
+            if (enabled) "Статус: работает"
+            else "Статус: остановлено"
+    }
+
+    private fun updateStats() {
+        rightCountText.text =
+            "Свайпы вправо: ${prefs.getInt("swipeRightCount", 0)}"
+        leftCountText.text =
+            "Свайпы влево: ${prefs.getInt("swipeLeftCount", 0)}"
+    }
+
+    private fun updateZoneStatus() {
+        if (!::zoneText.isInitialized) return
+        zoneText.text =
+            if (prefs.getBoolean("zoneSelected", false))
+                "Зона: выбрана"
+            else
+                "Зона: стандартная"
+    }
+
+    private fun makeText(value: String, size: Float): TextView {
+        return TextView(this).apply {
+            text = value
+            textSize = size
+            setTextColor(Color.BLACK)
+        }
+    }
+
+    private fun makeButton(
+        label: String,
+        action: () -> Unit
+    ): Button {
+        return Button(this).apply {
+            text = label
+            setOnClickListener { action() }
+        }
+    }
+
+    private fun matchWidth() =
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+
+    private fun marginParams() =
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            setMargins(0, 8, 0, 8)
+        }
 }
