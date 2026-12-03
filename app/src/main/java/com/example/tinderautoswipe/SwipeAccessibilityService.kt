@@ -312,7 +312,7 @@ class SwipeAccessibilityService : AccessibilityService() {
                                     }
                                 } catch (_: Exception) {
                                     try { crop.recycle() } catch (_: Exception) {}
-                                    handler.post { finishWithoutSwipe() }
+                                    handler.post { if (isEnabled()) performSwipe(true, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) else finishWithoutSwipe() }
                                 }
                             }
                         } catch (_: Exception) {
