@@ -303,6 +303,7 @@ class SwipeAccessibilityService : AccessibilityService() {
                                         normalized.contains("активность")
 
                                     handler.post {
+                                        android.widget.Toast.makeText(this@SwipeAccessibilityService, "OCR: " + recognizedText.take(180), android.widget.Toast.LENGTH_LONG).show()
                                         if (isEnabled()) {
                                             performSwipe(
                                                 hasTargetLabel,
