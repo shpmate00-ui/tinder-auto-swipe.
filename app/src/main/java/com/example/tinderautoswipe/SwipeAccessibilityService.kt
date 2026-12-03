@@ -6,6 +6,10 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import com.googlecode.tesseract.android.TessBaseAPI
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -26,6 +30,8 @@ class SwipeAccessibilityService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val busy = AtomicBoolean(false)
+    private val ocrExecutor = Executors.newSingleThreadExecutor()
+    private var tessBaseAPI: TessBaseAPI? = null
 
     private val overlayManager by lazy {
         getSystemService(WINDOW_SERVICE) as WindowManager
@@ -68,6 +74,11 @@ class SwipeAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         handler.removeCallbacks(pollTask)
         removeSelectionOverlay()
+        ocrExecutor.execute {
+            try { tessBaseAPI?.recycle() } catch (_: Exception) {}
+            tessBaseAPI = null
+        }
+        ocrExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -145,7 +156,7 @@ class SwipeAccessibilityService : AccessibilityService() {
             paint.color = Color.WHITE
             paint.textSize = 42f
             paint.style = Paint.Style.FILL
-            canvas.drawText("Выдели зону белой плашки", 30f, 100f, paint)
+            canvas.drawText("Выдели зону поиска текста", 30f, 100f, paint)
 
             paint.textSize = 30f
             canvas.drawText(
@@ -234,15 +245,19 @@ class SwipeAccessibilityService : AccessibilityService() {
     private fun captureAndDecide() {
         if (!busy.compareAndSet(false, true)) return
 
+        if (!prefs().getBoolean("zoneSelected", false)) {
+            lastAction = System.currentTimeMillis()
+            busy.set(false)
+            return
+        }
+
         try {
             takeScreenshot(
                 0,
                 mainExecutor,
                 object : TakeScreenshotCallback {
-
                     override fun onSuccess(result: ScreenshotResult) {
                         var bitmap: Bitmap? = null
-
                         try {
                             bitmap = Bitmap.wrapHardwareBuffer(
                                 result.hardwareBuffer,
@@ -254,147 +269,109 @@ class SwipeAccessibilityService : AccessibilityService() {
                         }
 
                         if (bitmap == null) {
-                            lastAction = System.currentTimeMillis()
-                            busy.set(false)
+                            finishWithoutSwipe()
                             return
                         }
 
                         try {
                             if (!isEnabled()) {
-                                lastAction = System.currentTimeMillis()
-                                busy.set(false)
+                                bitmap.recycle()
+                                finishWithoutSwipe()
                                 return
                             }
 
-                            val whiteDetected = hasWhiteRegion(bitmap)
-
-                            performSwipe(
-                                whiteDetected,
-                                bitmap.width,
-                                bitmap.height
-                            )
-                        } catch (_: Exception) {
-                            lastAction = System.currentTimeMillis()
-                            busy.set(false)
-                        } finally {
+                            val crop = cropSelectedZone(bitmap)
                             bitmap.recycle()
+                            if (crop == null) {
+                                finishWithoutSwipe()
+                                return
+                            }
+
+                            ocrExecutor.execute {
+                                try {
+                                    val recognizedText = recognizeRussianText(crop)
+                                    crop.recycle()
+                                    val normalized = recognizedText
+                                        .lowercase(java.util.Locale.ROOT)
+                                        .replace('ё', 'е')
+                                        .replace(Regex("\\s+"), " ")
+
+                                    val hasTargetLabel =
+                                        normalized.contains("недавно актив") ||
+                                        normalized.contains("новый пользователь")
+
+                                    handler.post {
+                                        if (isEnabled()) {
+                                            performSwipe(
+                                                hasTargetLabel,
+                                                resources.displayMetrics.widthPixels,
+                                                resources.displayMetrics.heightPixels
+                                            )
+                                        } else {
+                                            finishWithoutSwipe()
+                                        }
+                                    }
+                                } catch (_: Exception) {
+                                    try { crop.recycle() } catch (_: Exception) {}
+                                    handler.post { finishWithoutSwipe() }
+                                }
+                            }
+                        } catch (_: Exception) {
+                            try { bitmap.recycle() } catch (_: Exception) {}
+                            finishWithoutSwipe()
                         }
                     }
 
                     override fun onFailure(errorCode: Int) {
-                        lastAction = System.currentTimeMillis()
-                        busy.set(false)
+                        finishWithoutSwipe()
                     }
                 }
             )
         } catch (_: Exception) {
-            lastAction = System.currentTimeMillis()
-            busy.set(false)
+            finishWithoutSwipe()
         }
     }
 
-    private fun hasWhiteRegion(bitmap: Bitmap): Boolean {
+    private fun cropSelectedZone(bitmap: Bitmap): Bitmap? {
         val settings = prefs()
+        if (!settings.getBoolean("zoneSelected", false)) return null
 
         val width = bitmap.width
         val height = bitmap.height
+        val left = (settings.getFloat("zoneLeft", 0f) * width).toInt().coerceIn(0, width - 1)
+        val right = (settings.getFloat("zoneRight", 1f) * width).toInt().coerceIn(left + 1, width)
+        val top = (settings.getFloat("zoneTop", 0f) * height).toInt().coerceIn(0, height - 1)
+        val bottom = (settings.getFloat("zoneBottom", 1f) * height).toInt().coerceIn(top + 1, height)
 
-        val selected = settings.getBoolean("zoneSelected", false)
+        return Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
+    }
 
-        val left = if (selected) {
-            (settings.getFloat("zoneLeft", 0f) * width).toInt()
-        } else {
-            (width * 0.02f).toInt()
-        }
-
-        val right = if (selected) {
-            (settings.getFloat("zoneRight", 0.5f) * width).toInt()
-        } else {
-            (width * 0.55f).toInt()
-        }
-
-        val top = if (selected) {
-            (settings.getFloat("zoneTop", 0.5f) * height).toInt()
-        } else {
-            (height * 0.48f).toInt()
-        }
-
-        val bottom = if (selected) {
-            (settings.getFloat("zoneBottom", 0.8f) * height).toInt()
-        } else {
-            (height * 0.90f).toInt()
-        }
-
-        val l = left.coerceIn(0, width - 1)
-        val r = right.coerceIn(l + 1, width)
-        val t = top.coerceIn(0, height - 1)
-        val b = bottom.coerceIn(t + 1, height)
-
-        val sensitivity = getSetting("sensitivity", 50)
-        val whiteThreshold = 250f - sensitivity * 0.5f
-        val requiredRatio = 0.40f - sensitivity * 0.002f
-
-        val zoneWidth = r - l
-        val zoneHeight = b - t
-
-        val windowWidth = max(8, zoneWidth / 3)
-        val windowHeight = max(8, zoneHeight / 3)
-
-        val stepX = max(2, windowWidth / 3)
-        val stepY = max(2, windowHeight / 3)
-        val sampleStep = max(1, min(windowWidth, windowHeight) / 35)
-
-        var windowTop = t
-
-        while (windowTop + windowHeight <= b) {
-            var windowLeft = l
-
-            while (windowLeft + windowWidth <= r) {
-                var whitePixels = 0
-                var totalPixels = 0
-
-                var y = windowTop
-                while (y < windowTop + windowHeight) {
-                    var x = windowLeft
-
-                    while (x < windowLeft + windowWidth) {
-                        val color = bitmap.getPixel(x, y)
-
-                        val red = Color.red(color)
-                        val green = Color.green(color)
-                        val blue = Color.blue(color)
-
-                        if (
-                            red >= whiteThreshold &&
-                            green >= whiteThreshold &&
-                            blue >= whiteThreshold &&
-                            abs(red - green) < 40 &&
-                            abs(green - blue) < 40
-                        ) {
-                            whitePixels++
-                        }
-
-                        totalPixels++
-                        x += sampleStep
-                    }
-
-                    y += sampleStep
+    private fun recognizeRussianText(bitmap: Bitmap): String {
+        val tess = tessBaseAPI ?: run {
+            val tessdataDir = File(filesDir, "tesseract/tessdata")
+            if (!tessdataDir.exists()) tessdataDir.mkdirs()
+            val trainedData = File(tessdataDir, "rus.traineddata")
+            if (!trainedData.exists() || trainedData.length() < 100_000L) {
+                assets.open("rus.traineddata").use { input ->
+                    FileOutputStream(trainedData).use { output -> input.copyTo(output) }
                 }
-
-                if (
-                    totalPixels > 0 &&
-                    whitePixels.toFloat() / totalPixels >= requiredRatio
-                ) {
-                    return true
-                }
-
-                windowLeft += stepX
             }
-
-            windowTop += stepY
+            val created = TessBaseAPI()
+            if (!created.init(File(filesDir, "tesseract").absolutePath, "rus")) {
+                created.recycle()
+                throw IllegalStateException("Не удалось загрузить русскую OCR-модель")
+            }
+            tessBaseAPI = created
+            created
         }
 
-        return false
+        tess.setImage(bitmap)
+        return tess.getUTF8Text() ?: ""
+    }
+
+    private fun finishWithoutSwipe() {
+        lastAction = System.currentTimeMillis()
+        busy.set(false)
     }
 
     private fun performSwipe(

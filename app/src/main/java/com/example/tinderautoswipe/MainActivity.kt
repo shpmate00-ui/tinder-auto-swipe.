@@ -94,7 +94,7 @@ class MainActivity : Activity() {
 
         root.addView(makeText("НАСТРОЙКИ", 20f), marginParams())
 
-        addSlider(root, "Чувствительность белого", "sensitivity", 0, 100, 50)
+        root.addView(makeText("Поиск текста: «Недавно активные» / «Новый пользователь»", 15f), marginParams())
         addSlider(root, "Длительность свайпа (мс)", "swipeDuration", 100, 1000, 350)
         addSlider(root, "Пауза между проверками (мс)", "intervalMs", 1000, 5000, 1000)
 
