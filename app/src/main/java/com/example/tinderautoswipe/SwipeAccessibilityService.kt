@@ -296,7 +296,7 @@ class SwipeAccessibilityService : AccessibilityService() {
                                         .replace('ё', 'е')
                                         .replace(Regex("\\s+"), " ")
 
-                                    val hasTargetLabel = normalized.contains("дав")
+                                    val hasTargetLabel = listOf("не", "ед", "да", "ав", "вн", "но", "ак", "кт", "ти", "ив", "ны", "ые").any { normalized.contains(it) }
 
                                     handler.post {
                                         android.widget.Toast.makeText(this@SwipeAccessibilityService, "OCR: " + recognizedText.take(180), android.widget.Toast.LENGTH_LONG).show()
