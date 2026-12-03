@@ -1,3 +1,4 @@
+
 package com.example.tinderautoswipe
 
 import android.accessibilityservice.AccessibilityService
@@ -5,142 +6,285 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
-import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
 import java.util.concurrent.atomic.AtomicBoolean
 
 class SwipeAccessibilityService : AccessibilityService() {
+
     private val busy = AtomicBoolean(false)
+    private val handler = Handler(Looper.getMainLooper())
+
     private var lastAction = 0L
-    private var lastSignature = 0
-    private val minIntervalMs = 3000L
+    private var lastSignature: Int? = null
+
+    private val pollIntervalMs = 300L
+
+    private val pollTask = object : Runnable {
+        override fun run() {
+            if (isEnabled() && !busy.get()) {
+                val interval = getInterval()
+                if (System.currentTimeMillis() - lastAction >= interval) {
+                    captureAndDecide()
+                }
+            }
+            handler.postDelayed(this, pollIntervalMs)
+        }
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        handler.removeCallbacks(pollTask)
+        handler.post(pollTask)
+    }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!isEnabled() || !isTinderForeground() || busy.get()) return
-        if (System.currentTimeMillis() - lastAction < minIntervalMs) return
-        if (Build.VERSION.SDK_INT >= 30) captureAndDecide()
+        // Проверка выполняется автоматически через Handler.
     }
 
     override fun onInterrupt() {}
 
-    private fun isEnabled(): Boolean =
-        getSharedPreferences("settings", MODE_PRIVATE).getBoolean("enabled", false)
+    override fun onDestroy() {
+        handler.removeCallbacks(pollTask)
+        super.onDestroy()
+    }
 
-    private fun isTinderForeground(): Boolean {
-        val root: AccessibilityNodeInfo = rootInActiveWindow ?: return false
-        return root.packageName?.toString() == "com.tinder"
+    private fun isEnabled(): Boolean {
+        return getSharedPreferences("settings", MODE_PRIVATE)
+            .getBoolean("enabled", false)
+    }
+
+    private fun getInterval(): Long {
+        return getSharedPreferences("settings", MODE_PRIVATE)
+            .getLong("intervalMs", 1000L)
+            .coerceAtLeast(1000L)
     }
 
     private fun captureAndDecide() {
         if (!busy.compareAndSet(false, true)) return
-        takeScreenshot(0, mainExecutor, object : TakeScreenshotCallback {
-            override fun onSuccess(result: ScreenshotResult) {
-                var bmp: Bitmap? = null
-                try {
-                    bmp = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
-                        ?.copy(Bitmap.Config.ARGB_8888, false)
-                    result.hardwareBuffer.close()
-                    if (bmp == null) { busy.set(false); return }
-                    val signature = coarseSignature(bmp)
-                    if (signature == lastSignature) { bmp.recycle(); busy.set(false); return }
-                    lastSignature = signature
 
-                    // Heuristic only: look for clusters of bright/near-white pixels
-                    // in the left half of the profile photo area. No text language is read.
-                    val hasWhiteWriting = hasWhiteTextLikeClusters(bmp)
-                    performSwipe(hasWhiteWriting, bmp.width, bmp.height)
-                } catch (_: Exception) {
-                    // Fail safe: if screenshot processing fails, do not swipe.
-                } finally {
-                    bmp?.recycle()
-                    busy.set(false)
+        try {
+            takeScreenshot(
+                0,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+
+                    override fun onSuccess(result: ScreenshotResult) {
+                        var bitmap: Bitmap? = null
+
+                        try {
+                            bitmap = Bitmap.wrapHardwareBuffer(
+                                result.hardwareBuffer,
+                                result.colorSpace
+                            )?.copy(Bitmap.Config.ARGB_8888, false)
+
+                            result.hardwareBuffer.close()
+
+                            if (bitmap == null) {
+                                busy.set(false)
+                                return
+                            }
+
+                            val signature = screenSignature(bitmap)
+
+                            if (signature == lastSignature) {
+                                return
+                            }
+
+                            lastSignature = signature
+
+                            val detected = hasWhiteRegion(bitmap)
+
+                            performSwipe(
+                                detected,
+                                bitmap.width,
+                                bitmap.height
+                            )
+
+                        } catch (_: Exception) {
+                            busy.set(false)
+                        } finally {
+                            bitmap?.recycle()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        busy.set(false)
+                    }
                 }
-            }
-            override fun onFailure(errorCode: Int) { busy.set(false) }
-        })
+            )
+        } catch (_: Exception) {
+            busy.set(false)
+        }
     }
 
-    private fun coarseSignature(b: Bitmap): Int {
-        var hash = 17
-        val xStep = maxOf(1, b.width / 24)
-        val yStep = maxOf(1, b.height / 32)
-        for (y in b.height / 8 until b.height * 7 / 8 step yStep) {
-            for (x in b.width / 8 until b.width * 7 / 8 step xStep) {
-                val c = b.getPixel(x, y)
-                hash = hash * 31 + ((Color.red(c) / 32) shl 2) +
-                    ((Color.green(c) / 32) shl 1) + (Color.blue(c) / 32)
+    // Анализируем только нижнюю левую область экрана.
+    // Никакого OCR или чтения надписей здесь нет.
+    private fun hasWhiteRegion(bitmap: Bitmap): Boolean {
+
+        val width = bitmap.width
+        val height = bitmap.height
+
+        val left = (width * 0.02f).toInt()
+        val right = (width * 0.58f).toInt()
+        val top = (height * 0.48f).toInt()
+        val bottom = (height * 0.92f).toInt()
+
+        val step = maxOf(2, width / 360)
+
+        val columns = 10
+        val rows = 8
+
+        val whiteCells = Array(rows) { IntArray(columns) }
+        val totalCells = Array(rows) { IntArray(columns) }
+
+        var totalWhite = 0
+        var totalSamples = 0
+
+        var y = top
+
+        while (y < bottom) {
+            var x = left
+
+            while (x < right) {
+                val col = ((x - left).toFloat() /
+                    (right - left) * columns)
+                    .toInt().coerceIn(0, columns - 1)
+
+                val row = ((y - top).toFloat() /
+                    (bottom - top) * rows)
+                    .toInt().coerceIn(0, rows - 1)
+
+                totalCells[row][col]++
+                totalSamples++
+
+                if (isWhite(bitmap.getPixel(x, y))) {
+                    whiteCells[row][col]++
+                    totalWhite++
+                }
+
+                x += step
+            }
+
+            y += step
+        }
+
+        if (totalSamples == 0) return false
+
+        val whiteRatio = totalWhite.toFloat() / totalSamples
+
+        // Минимальная общая доля белого цвета.
+        if (whiteRatio < 0.012f) return false
+
+        var activeCells = 0
+        var strongestCell = 0
+
+        for (row in 0 until rows) {
+            for (col in 0 until columns) {
+
+                val samples = totalCells[row][col]
+                if (samples == 0) continue
+
+                val ratio = whiteCells[row][col].toFloat() / samples
+
+                if (ratio >= 0.12f) {
+                    activeCells++
+                }
+
+                strongestCell = maxOf(
+                    strongestCell,
+                    whiteCells[row][col]
+                )
             }
         }
+
+        // Белые пиксели должны образовывать заметную область,
+        // а не быть одиночными точками.
+        return activeCells >= 2 && strongestCell >= 8
+    }
+
+    private fun isWhite(color: Int): Boolean {
+        val r = Color.red(color)
+        val g = Color.green(color)
+        val b = Color.blue(color)
+
+        return r >= 215 &&
+            g >= 215 &&
+            b >= 215 &&
+            kotlin.math.abs(r - g) < 35 &&
+            kotlin.math.abs(g - b) < 35
+    }
+
+    // Сравниваем экраны, чтобы не выполнять повторный свайп
+    // на одном и том же изображении.
+    private fun screenSignature(bitmap: Bitmap): Int {
+        var hash = 17
+
+        val xStep = maxOf(1, bitmap.width / 24)
+        val yStep = maxOf(1, bitmap.height / 32)
+
+        for (y in bitmap.height / 8 until bitmap.height * 7 / 8 step yStep) {
+            for (x in bitmap.width / 8 until bitmap.width * 7 / 8 step xStep) {
+                val color = bitmap.getPixel(x, y)
+
+                hash = hash * 31 +
+                    (Color.red(color) / 32) * 9 +
+                    (Color.green(color) / 32) * 3 +
+                    (Color.blue(color) / 32)
+            }
+        }
+
         return hash
     }
 
-    private fun isNearWhite(c: Int): Boolean {
-        val r = Color.red(c); val g = Color.green(c); val bl = Color.blue(c)
-        return r >= 215 && g >= 215 && bl >= 215 &&
-            kotlin.math.abs(r - g) < 35 && kotlin.math.abs(g - bl) < 35
-    }
-
-    private fun hasWhiteTextLikeClusters(b: Bitmap): Boolean {
-        // Search only left-side portion where the Tinder badge is expected.
-        val left = (b.width * 0.04f).toInt()
-        val right = (b.width * 0.47f).toInt()
-        val top = (b.height * 0.12f).toInt()
-        val bottom = (b.height * 0.72f).toInt()
-        val cell = maxOf(2, b.width / 220)
-        val rowCounts = IntArray((bottom - top) / cell + 1)
-        val colCounts = IntArray((right - left) / cell + 1)
-        var whiteCount = 0
-        var minX = right; var maxX = left; var minY = bottom; var maxY = top
-
-        var y = top
-        while (y < bottom) {
-            var x = left
-            while (x < right) {
-                if (isNearWhite(b.getPixel(x, y))) {
-                    whiteCount++
-                    val ri = (y - top) / cell
-                    val ci = (x - left) / cell
-                    rowCounts[ri]++
-                    colCounts[ci]++
-                    minX = minOf(minX, x); maxX = maxOf(maxX, x)
-                    minY = minOf(minY, y); maxY = maxOf(maxY, y)
-                }
-                x += cell
-            }
-            y += cell
-        }
-        if (whiteCount < 18 || maxX <= minX || maxY <= minY) return false
-
-        val activeRows = rowCounts.count { it >= 2 }
-        val activeCols = colCounts.count { it >= 2 }
-        val boxWidth = maxX - minX
-        val boxHeight = maxY - minY
-
-        // Text tends to form multiple short horizontal strokes and occupy
-        // a wider-than-tall compact region. This is a visual heuristic,
-        // not reliable semantic OCR.
-        return activeRows >= 3 && activeCols >= 4 &&
-            boxWidth >= b.width * 0.045f &&
-            boxWidth <= b.width * 0.42f &&
-            boxHeight <= b.height * 0.16f
-    }
-
-    private fun performSwipe(right: Boolean, width: Int, height: Int) {
-        val xStart = width * 0.50f
-        val xEnd = if (right) width * 0.88f else width * 0.12f
+    private fun performSwipe(
+        right: Boolean,
+        width: Int,
+        height: Int
+    ) {
+        val startX = width * 0.50f
+        val endX = if (right) width * 0.88f else width * 0.12f
         val y = height * 0.53f
-        val path = Path().apply { moveTo(xStart, y); lineTo(xEnd, y) }
+
+        val path = Path().apply {
+            moveTo(startX, y)
+            lineTo(endX, y)
+        }
+
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 100, 350))
+            .addStroke(
+                GestureDescription.StrokeDescription(
+                    path,
+                    100,
+                    350
+                )
+            )
             .build()
-        dispatchGesture(gesture, object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                lastAction = System.currentTimeMillis()
-            }
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                lastAction = System.currentTimeMillis()
-            }
-        }, null)
+
+        val accepted = dispatchGesture(
+            gesture,
+            object : GestureResultCallback() {
+
+                override fun onCompleted(
+                    gestureDescription: GestureDescription?
+                ) {
+                    lastAction = System.currentTimeMillis()
+                    busy.set(false)
+                }
+
+                override fun onCancelled(
+                    gestureDescription: GestureDescription?
+                ) {
+                    lastAction = System.currentTimeMillis()
+                    busy.set(false)
+                }
+            },
+            null
+        )
+
+        if (!accepted) {
+            busy.set(false)
+        }
     }
 }
