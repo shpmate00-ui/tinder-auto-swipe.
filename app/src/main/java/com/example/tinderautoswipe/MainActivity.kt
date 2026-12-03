@@ -21,19 +21,15 @@ class MainActivity : Activity() {
     }
 
     private lateinit var status: TextView
+    private lateinit var zoneStatus: TextView
     private lateinit var stats: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(24, 24, 24, 24)
-            setBackgroundColor(Color.rgb(248, 248, 248))
-        }
-
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setPadding(24, 24, 24, 24)
         }
 
         val scroll = ScrollView(this)
@@ -53,6 +49,18 @@ class MainActivity : Activity() {
             setPadding(12, 12, 12, 12)
         }
 
+        zoneStatus = TextView(this).apply {
+            textSize = 15f
+            setTextColor(Color.DKGRAY)
+            setPadding(8, 12, 8, 12)
+        }
+
+        stats = TextView(this).apply {
+            textSize = 17f
+            setTextColor(Color.BLACK)
+            setPadding(12, 12, 12, 12)
+        }
+
         content.addView(title)
         content.addView(status)
 
@@ -64,6 +72,27 @@ class MainActivity : Activity() {
         content.addView(makeButton("ПАУЗА / ОСТАНОВИТЬ") {
             prefs.edit().putBoolean("enabled", false).apply()
             updateStatus()
+        })
+
+        content.addView(makeButton("ВЫБРАТЬ ЗОНУ ПОИСКА") {
+            prefs.edit()
+                .putBoolean("selectionRequested", true)
+                .apply()
+
+            zoneStatus.text =
+                "Переключись на нужный экран. Нарисуй прямоугольник пальцем."
+        })
+
+        content.addView(makeButton("СБРОСИТЬ ВЫБРАННУЮ ЗОНУ") {
+            prefs.edit()
+                .remove("zoneLeft")
+                .remove("zoneTop")
+                .remove("zoneRight")
+                .remove("zoneBottom")
+                .putBoolean("zoneSelected", false)
+                .apply()
+
+            updateZoneStatus()
         })
 
         content.addView(makeButton("СЛУЖБА СПЕЦИАЛЬНЫХ ВОЗМОЖНОСТЕЙ") {
@@ -97,14 +126,10 @@ class MainActivity : Activity() {
             "intervalMs", 1000, 5000, 1000, " мс"
         ))
 
+        content.addView(sectionTitle("ВЫБРАННАЯ ЗОНА"))
+        content.addView(zoneStatus)
+
         content.addView(sectionTitle("СТАТИСТИКА"))
-
-        stats = TextView(this).apply {
-            textSize = 17f
-            setTextColor(Color.BLACK)
-            setPadding(12, 12, 12, 12)
-        }
-
         content.addView(stats)
 
         content.addView(makeButton("СБРОСИТЬ СТАТИСТИКУ") {
@@ -116,19 +141,10 @@ class MainActivity : Activity() {
         })
 
         scroll.addView(content)
-
-        root.addView(
-            scroll,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
-        )
-
-        setContentView(root)
+        setContentView(scroll)
 
         updateStatus()
+        updateZoneStatus()
         updateStats()
     }
 
@@ -147,7 +163,6 @@ class MainActivity : Activity() {
     ): Button {
         return Button(this).apply {
             this.text = text
-            textSize = 14f
             setOnClickListener { action() }
         }
     }
@@ -173,21 +188,18 @@ class MainActivity : Activity() {
 
         val slider = SeekBar(this).apply {
             this.max = max - min
-            progress = (
-                prefs.getInt(key, default) - min
-            ).coerceIn(0, max - min)
+            progress = (prefs.getInt(key, default) - min)
+                .coerceIn(0, max - min)
         }
 
         fun refresh(progress: Int) {
             val current = progress + min
             value.text = "$title: $current$suffix"
-
             prefs.edit().putInt(key, current).apply()
         }
 
         slider.setOnSeekBarChangeListener(
             object : SeekBar.OnSeekBarChangeListener {
-
                 override fun onProgressChanged(
                     seekBar: SeekBar?,
                     progress: Int,
@@ -197,13 +209,11 @@ class MainActivity : Activity() {
                 }
 
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {}
             }
         )
 
         refresh(slider.progress)
-
         block.addView(value)
         block.addView(slider)
 
@@ -211,12 +221,18 @@ class MainActivity : Activity() {
     }
 
     private fun updateStatus() {
-        status.text = if (
-            prefs.getBoolean("enabled", false)
-        ) {
+        status.text = if (prefs.getBoolean("enabled", false)) {
             "Автоматизация включена"
         } else {
             "Автоматизация остановлена"
+        }
+    }
+
+    private fun updateZoneStatus() {
+        zoneStatus.text = if (prefs.getBoolean("zoneSelected", false)) {
+            "Зона поиска сохранена"
+        } else {
+            "Зона ещё не выбрана. Нажми «Выбрать зону поиска»."
         }
     }
 
@@ -233,8 +249,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-
         if (::status.isInitialized) updateStatus()
+        if (::zoneStatus.isInitialized) updateZoneStatus()
         if (::stats.isInitialized) updateStats()
     }
 }
