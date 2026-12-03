@@ -364,14 +364,8 @@ class SwipeAccessibilityService : AccessibilityService() {
             created
         }
 
-        tess.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SINGLE_LINE)
-        val scaledBitmap = Bitmap.createScaledBitmap(bitmap, bitmap.width * 3, bitmap.height * 3, true)
-        return try {
-            tess.setImage(scaledBitmap)
-            tess.getUTF8Text() ?: ""
-        } finally {
-            scaledBitmap.recycle()
-        }
+        tess.setImage(bitmap)
+        return tess.getUTF8Text() ?: ""
     }
 
     private fun finishWithoutSwipe() {
