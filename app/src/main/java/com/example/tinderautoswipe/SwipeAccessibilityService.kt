@@ -298,7 +298,9 @@ class SwipeAccessibilityService : AccessibilityService() {
 
                                     val hasTargetLabel =
                                         normalized.contains("недавно") ||
-                                        normalized.contains("новый")
+                                        normalized.contains("недалеко") ||
+                                        normalized.contains("новый") ||
+                                        normalized.contains("активность")
 
                                     handler.post {
                                         if (isEnabled()) {
