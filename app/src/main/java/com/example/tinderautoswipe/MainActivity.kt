@@ -1,13 +1,14 @@
+
 package com.example.tinderautoswipe
 
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
-import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
-import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -19,10 +20,23 @@ class MainActivity : Activity() {
         getSharedPreferences("settings", MODE_PRIVATE)
     }
 
+    private val handler = Handler(Looper.getMainLooper())
+
     private lateinit var statusText: TextView
     private lateinit var rightCountText: TextView
     private lateinit var leftCountText: TextView
     private lateinit var zoneText: TextView
+
+    private val refreshTask = object : Runnable {
+        override fun run() {
+            if (::statusText.isInitialized) {
+                updateStatus()
+                updateStats()
+                updateZoneStatus()
+            }
+            handler.postDelayed(this, 500L)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,15 +47,11 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.WHITE)
         }
 
-        val title = TextView(this).apply {
-            text = "AUTO SWIPE"
-            textSize = 26f
-            setTextColor(Color.BLACK)
-            gravity = Gravity.CENTER
-        }
+        val title = makeText("AUTO SWIPE", 26f)
+        title.gravity = Gravity.CENTER
         root.addView(title, matchWidth())
 
-        statusText = makeText("Статус: остановлено", 18f)
+        statusText = makeText("", 18f)
         root.addView(statusText, marginParams())
 
         root.addView(makeButton("ВКЛЮЧИТЬ СЛУЖБУ ДОСТУПНОСТИ") {
@@ -54,26 +64,22 @@ class MainActivity : Activity() {
                 .putBoolean("enabled", false)
                 .apply()
 
-            zoneText.text = "Зона: ожидает выбора"
-            statusText.text = "Открой экран приложения и выдели зону пальцем"
+            updateStatus()
+            updateZoneStatus()
         }, marginParams())
 
         root.addView(makeButton("СБРОСИТЬ ВЫБРАННУЮ ЗОНУ") {
             prefs.edit()
                 .putBoolean("zoneSelected", false)
                 .putBoolean("selectionRequested", false)
+                .putBoolean("enabled", false)
                 .apply()
 
-            zoneText.text = "Зона: стандартная"
+            updateZoneStatus()
+            updateStatus()
         }, marginParams())
 
-        zoneText = makeText(
-            if (prefs.getBoolean("zoneSelected", false))
-                "Зона: выбрана"
-            else
-                "Зона: стандартная",
-            16f
-        )
+        zoneText = makeText("", 16f)
         root.addView(zoneText, marginParams())
 
         root.addView(makeButton("СТАРТ") {
@@ -96,6 +102,7 @@ class MainActivity : Activity() {
 
         rightCountText = makeText("", 17f)
         leftCountText = makeText("", 17f)
+
         root.addView(rightCountText, marginParams())
         root.addView(leftCountText, marginParams())
 
@@ -113,15 +120,18 @@ class MainActivity : Activity() {
 
         updateStatus()
         updateStats()
+        updateZoneStatus()
     }
 
     override fun onResume() {
         super.onResume()
-        if (::statusText.isInitialized) {
-            updateStatus()
-            updateStats()
-            updateZoneStatus()
-        }
+        handler.removeCallbacks(refreshTask)
+        handler.post(refreshTask)
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(refreshTask)
+        super.onPause()
     }
 
     private fun addSlider(
@@ -161,26 +171,39 @@ class MainActivity : Activity() {
     }
 
     private fun updateStatus() {
+        if (!::statusText.isInitialized) return
+
         val enabled = prefs.getBoolean("enabled", false)
-        statusText.text =
-            if (enabled) "Статус: работает"
-            else "Статус: остановлено"
+        val selecting = prefs.getBoolean("selectionRequested", false)
+
+        statusText.text = when {
+            selecting -> "Статус: ожидание выбора зоны"
+            enabled -> "Статус: работает"
+            else -> "Статус: остановлено"
+        }
     }
 
     private fun updateStats() {
+        if (!::rightCountText.isInitialized) return
+
         rightCountText.text =
             "Свайпы вправо: ${prefs.getInt("swipeRightCount", 0)}"
+
         leftCountText.text =
             "Свайпы влево: ${prefs.getInt("swipeLeftCount", 0)}"
     }
 
     private fun updateZoneStatus() {
         if (!::zoneText.isInitialized) return
-        zoneText.text =
-            if (prefs.getBoolean("zoneSelected", false))
+
+        zoneText.text = when {
+            prefs.getBoolean("selectionRequested", false) ->
+                "Зона: ожидает выбора"
+            prefs.getBoolean("zoneSelected", false) ->
                 "Зона: выбрана"
-            else
+            else ->
                 "Зона: стандартная"
+        }
     }
 
     private fun makeText(value: String, size: Float): TextView {
