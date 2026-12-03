@@ -297,8 +297,8 @@ class SwipeAccessibilityService : AccessibilityService() {
                                         .replace(Regex("\\s+"), " ")
 
                                     val hasTargetLabel =
-                                        normalized.contains("недавно актив") ||
-                                        normalized.contains("новый пользователь")
+                                        normalized.contains("недавно") ||
+                                        normalized.contains("новый")
 
                                     handler.post {
                                         if (isEnabled()) {
