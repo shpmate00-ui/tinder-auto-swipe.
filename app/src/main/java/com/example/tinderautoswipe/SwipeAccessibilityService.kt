@@ -32,7 +32,6 @@ class SwipeAccessibilityService : AccessibilityService() {
     }
 
     private var lastAction = 0L
-    private var lastSignature: Int? = null
     private var selectionView: SelectionView? = null
 
     private val pollTask = object : Runnable {
@@ -62,9 +61,7 @@ class SwipeAccessibilityService : AccessibilityService() {
         handler.post(pollTask)
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Содержимое экрана не анализируется через текст или элементы интерфейса.
-    }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
     override fun onInterrupt() {}
 
@@ -148,12 +145,7 @@ class SwipeAccessibilityService : AccessibilityService() {
             paint.color = Color.WHITE
             paint.textSize = 42f
             paint.style = Paint.Style.FILL
-            canvas.drawText(
-                "Выдели зону белой плашки",
-                30f,
-                100f,
-                paint
-            )
+            canvas.drawText("Выдели зону белой плашки", 30f, 100f, paint)
 
             paint.textSize = 30f
             canvas.drawText(
@@ -274,16 +266,6 @@ class SwipeAccessibilityService : AccessibilityService() {
                                 return
                             }
 
-                            val signature = screenSignature(bitmap)
-
-                            if (signature == lastSignature) {
-                                lastAction = System.currentTimeMillis()
-                                busy.set(false)
-                                return
-                            }
-
-                            lastSignature = signature
-
                             val whiteDetected = hasWhiteRegion(bitmap)
 
                             performSwipe(
@@ -349,64 +331,70 @@ class SwipeAccessibilityService : AccessibilityService() {
         val b = bottom.coerceIn(t + 1, height)
 
         val sensitivity = getSetting("sensitivity", 50)
-        val threshold = 245f - sensitivity * 0.25f
-        val requiredRatio = 0.15f - sensitivity * 0.001f
+        val whiteThreshold = 250f - sensitivity * 0.5f
+        val requiredRatio = 0.40f - sensitivity * 0.002f
 
-        val step = max(2, width / 250)
+        val zoneWidth = r - l
+        val zoneHeight = b - t
 
-        var whitePixels = 0
-        var totalPixels = 0
+        val windowWidth = max(8, zoneWidth / 3)
+        val windowHeight = max(8, zoneHeight / 3)
 
-        var y = t
-        while (y < b) {
-            var x = l
+        val stepX = max(2, windowWidth / 3)
+        val stepY = max(2, windowHeight / 3)
+        val sampleStep = max(1, min(windowWidth, windowHeight) / 35)
 
-            while (x < r) {
-                val color = bitmap.getPixel(x, y)
+        var windowTop = t
 
-                val red = Color.red(color)
-                val green = Color.green(color)
-                val blue = Color.blue(color)
+        while (windowTop + windowHeight <= b) {
+            var windowLeft = l
 
-                if (
-                    red >= threshold &&
-                    green >= threshold &&
-                    blue >= threshold &&
-                    abs(red - green) < 35 &&
-                    abs(green - blue) < 35
-                ) {
-                    whitePixels++
+            while (windowLeft + windowWidth <= r) {
+                var whitePixels = 0
+                var totalPixels = 0
+
+                var y = windowTop
+                while (y < windowTop + windowHeight) {
+                    var x = windowLeft
+
+                    while (x < windowLeft + windowWidth) {
+                        val color = bitmap.getPixel(x, y)
+
+                        val red = Color.red(color)
+                        val green = Color.green(color)
+                        val blue = Color.blue(color)
+
+                        if (
+                            red >= whiteThreshold &&
+                            green >= whiteThreshold &&
+                            blue >= whiteThreshold &&
+                            abs(red - green) < 40 &&
+                            abs(green - blue) < 40
+                        ) {
+                            whitePixels++
+                        }
+
+                        totalPixels++
+                        x += sampleStep
+                    }
+
+                    y += sampleStep
                 }
 
-                totalPixels++
-                x += step
+                if (
+                    totalPixels > 0 &&
+                    whitePixels.toFloat() / totalPixels >= requiredRatio
+                ) {
+                    return true
+                }
+
+                windowLeft += stepX
             }
 
-            y += step
+            windowTop += stepY
         }
 
-        return totalPixels > 0 &&
-            whitePixels.toFloat() / totalPixels >= requiredRatio
-    }
-
-    private fun screenSignature(bitmap: Bitmap): Int {
-        var hash = 17
-
-        val xStep = max(1, bitmap.width / 24)
-        val yStep = max(1, bitmap.height / 32)
-
-        for (y in bitmap.height / 8 until bitmap.height * 7 / 8 step yStep) {
-            for (x in bitmap.width / 8 until bitmap.width * 7 / 8 step xStep) {
-                val color = bitmap.getPixel(x, y)
-
-                hash = hash * 31 +
-                    Color.red(color) / 32 * 9 +
-                    Color.green(color) / 32 * 3 +
-                    Color.blue(color) / 32
-            }
-        }
-
-        return hash
+        return false
     }
 
     private fun performSwipe(
